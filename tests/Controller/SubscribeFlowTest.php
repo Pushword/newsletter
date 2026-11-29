@@ -16,24 +16,19 @@ use Pushword\Newsletter\Tests\AbstractNewsletterTestCase;
 use Symfony\Bundle\FrameworkBundle\Test\MailerAssertionsTrait;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\Mailer\Envelope;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Mailer\Exception\TransportException;
-use Symfony\Component\Mailer\MailerInterface;
+use Symfony\Component\Mailer\Transport\NullTransport;
+use Symfony\Component\Mailer\Transport\TransportInterface;
+use Symfony\Component\Mailer\Transport\Transports;
 use Symfony\Component\Mime\Email;
-use Symfony\Component\Mime\RawMessage;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 
 #[Group('integration')]
 final class SubscribeFlowTest extends AbstractNewsletterTestCase
 {
     use MailerAssertionsTrait;
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-        // The per-IP ceiling is real state in the shared cache pool; every test
-        // in this class posts from 127.0.0.1.
-        self::getContainer()->get('cache.app')->deleteItem('pushword_newsletter_subscribe_'.md5('127.0.0.1'));
-    }
 
     public function testSubscribingCreatesAPendingContactAndMailsTheConfirmation(): void
     {
@@ -65,12 +60,9 @@ final class SubscribeFlowTest extends AbstractNewsletterTestCase
     public function testARefusedRecipientGetsAnAnswerAndLeavesNothingBehind(): void
     {
         $audience = $this->createAudience();
-        self::getContainer()->set('mailer.mailer', new class implements MailerInterface {
-            public function send(RawMessage $message, ?Envelope $envelope = null): void
-            {
-                throw new TransportException('550 5.1.1 Recipient address rejected');
-            }
-        });
+        $transport = self::createStub(TransportInterface::class);
+        $transport->method('send')->willThrowException(new TransportException('550 5.1.1 Recipient address rejected'));
+        self::getContainer()->set(TransportInterface::class, new Transports(['default' => $transport]));
 
         $this->post($audience->slug, ['email' => 'typo@rejected.tld']);
 
@@ -80,6 +72,21 @@ final class SubscribeFlowTest extends AbstractNewsletterTestCase
             (string) $this->client->getResponse()->getContent(),
         );
         self::assertNull($this->repository()->findOneByEmail($audience, 'typo@rejected.tld'));
+    }
+
+    public function testAConfirmationTransportAtCapacityAsksTheVisitorToRetry(): void
+    {
+        $audience = $this->createAudience();
+        $limiter = new RateLimiterFactory(['id' => 'smtp', 'policy' => 'fixed_window', 'limit' => 1, 'interval' => '1 minute'], new InMemoryStorage());
+        $limiter->create()->consume();
+        $transport = new NullTransport()->setRateLimiterFactory($limiter);
+        self::getContainer()->set(TransportInterface::class, new Transports(['default' => $transport]));
+
+        $this->post($audience->slug, ['email' => 'retry@example.tld']);
+
+        self::assertResponseStatusCodeSame(Response::HTTP_TOO_MANY_REQUESTS);
+        self::assertGreaterThan(0, (int) $this->client->getResponse()->headers->get('Retry-After'));
+        self::assertNull($this->repository()->findOneByEmail($audience, 'retry@example.tld'));
     }
 
     /** The alert answers in the locale the form sent, not the live host's. */
@@ -384,7 +391,30 @@ final class SubscribeFlowTest extends AbstractNewsletterTestCase
         $this->post($audience->slug, ['email' => 'flood10@example.tld']);
 
         self::assertSame(Response::HTTP_TOO_MANY_REQUESTS, $this->client->getResponse()->getStatusCode());
+        self::assertGreaterThan(0, (int) $this->client->getResponse()->headers->get('Retry-After'));
         self::assertNull($this->repository()->findOneByEmail($audience, 'flood10@example.tld'));
+    }
+
+    public function testAnInFlightConfirmationDoesNotTriggerASendFromAnotherNetwork(): void
+    {
+        $audience = $this->createAudience();
+        $email = 'in-flight@example.tld';
+        $key = 'pushword_newsletter_confirm_'.md5($email.'|'.$audience->slug);
+        $lock = self::getContainer()->get(LockFactory::class)->createLock($key);
+        self::assertTrue($lock->acquire());
+
+        try {
+            $this->post($audience->slug, ['email' => $email]);
+
+            self::assertResponseIsSuccessful();
+            self::assertEmailCount(0);
+            self::assertNull($this->repository()->findOneByEmail($audience, $email));
+        } finally {
+            $lock->release();
+        }
+
+        $this->post($audience->slug, ['email' => $email]);
+        self::assertEmailCount(1);
     }
 
     public function testTheRateLimitCountsAnIpv6NetworkAsOneClient(): void
