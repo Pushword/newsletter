@@ -215,6 +215,7 @@ final class CampaignIndexTest extends AbstractNewsletterTestCase
         self::assertResponseIsSuccessful();
         self::assertSame('Displayed: 0 / 3 available', $crawler->filter('[data-campaign-results]')->text());
         self::assertCount(0, $crawler->filter('.pw-catalogue table'));
+        self::assertCount(0, $crawler->filter('[data-admin-calendar], [data-campaign-timezone], script[src*="/calendar.js"]'));
         self::assertSame('No matching campaigns', $crawler->filter('[data-catalogue-empty="filtered"] h2')->text());
         self::assertSame('not-found', $crawler->filter('[name="q"]')->attr('value'));
         self::assertSame($route.'?host=', $crawler->selectLink('Reset')->attr('href'));
@@ -240,7 +241,7 @@ final class CampaignIndexTest extends AbstractNewsletterTestCase
         $isCalendar = '/admin/newsletter/calendar' === $route;
         $creations = $crawler->filter($isCalendar ? '.pw-catalogue-page-actions' : '[data-catalogue-empty="initial"]');
         if ($isCalendar) {
-            self::assertCount(1, $crawler->filter('[data-newsletter-calendar][data-create-url="/admin/newsletter/campaign/new"]'));
+            self::assertCount(1, $crawler->filter('[data-admin-calendar][data-create-url="/admin/newsletter/campaign/new"]'));
             self::assertCount(0, $crawler->filter('[data-catalogue-empty], .pw-calendar-undated'));
         } else {
             self::assertSame('No campaigns available', $creations->filter('h2')->text());
@@ -429,9 +430,10 @@ final class CampaignIndexTest extends AbstractNewsletterTestCase
 
         $crawler = $this->client->request('GET', '/admin/newsletter/calendar?host=localhost.dev&q=Calendar');
         self::assertResponseIsSuccessful();
-        $events = json_decode($crawler->filter('[data-newsletter-calendar]')->attr('data-events') ?? '', true, flags: \JSON_THROW_ON_ERROR);
+        $events = json_decode($crawler->filter('[data-admin-calendar]')->attr('data-events') ?? '', true, flags: \JSON_THROW_ON_ERROR);
         self::assertIsArray($events);
         self::assertCount(2, $events);
+        self::assertCount(0, $crawler->filter('.pw-calendar-undated'));
         $byId = array_column($events, null, 'id');
         self::assertIsArray($byId['pushword:'.$campaign->id]);
         self::assertIsArray($byId['external:'.$campaign->id]);
@@ -448,9 +450,34 @@ final class CampaignIndexTest extends AbstractNewsletterTestCase
         self::assertCount(2, $crawler->filter('[data-campaign-key]'));
 
         $crawler = $this->client->request('GET', '/admin/newsletter/calendar?stage=ready&host=localhost.dev');
-        $events = json_decode($crawler->filter('[data-newsletter-calendar]')->attr('data-events') ?? '', true, flags: \JSON_THROW_ON_ERROR);
+        $events = json_decode($crawler->filter('[data-admin-calendar]')->attr('data-events') ?? '', true, flags: \JSON_THROW_ON_ERROR);
         self::assertIsArray($events);
         self::assertCount(1, $events);
+    }
+
+    public function testCalendarPutsUndatedCampaignsFirstWhenNoDatesMatch(): void
+    {
+        $this->login();
+        $audience = $this->createAudience();
+        $undated = $this->createCampaign($audience, subject: 'Workshop idea');
+        $undated->audience = null;
+
+        $dated = $this->createCampaign($audience, subject: 'Dated workshop');
+        $dated->scheduledAt = new DateTimeImmutable('+1 day');
+
+        $this->entityManager->flush();
+
+        $crawler = $this->client->request(Request::METHOD_GET, '/admin/newsletter/calendar?host=&q=Workshop');
+        self::assertResponseIsSuccessful();
+        self::assertCount(1, $crawler->filter('[data-admin-calendar] ~ .pw-calendar-undated'));
+
+        $crawler = $this->client->request(Request::METHOD_GET, '/admin/newsletter/calendar?host=&q=Workshop+idea');
+        self::assertResponseIsSuccessful();
+        $section = $crawler->filter('.pw-calendar-undated');
+        self::assertSame('/admin/newsletter/campaign/'.$undated->id.'/edit', $section->selectLink('Workshop idea')->attr('href'));
+        self::assertSame('Pushword · Draft', $section->filter('.text-muted')->last()->text());
+        self::assertCount(1, $crawler->filter('.pw-calendar-undated ~ [data-admin-calendar][data-events="[]"][data-create-url="/admin/newsletter/campaign/new"]'));
+        self::assertCount(0, $crawler->filter('.pw-calendar-help'));
     }
 
     /** @return iterable<string, array{string, string, string}> */
@@ -522,7 +549,7 @@ final class CampaignIndexTest extends AbstractNewsletterTestCase
         $version = $campaign->version;
         $crawler = $this->client->request('GET', '/admin/newsletter/calendar');
         self::assertResponseIsSuccessful();
-        $token = $crawler->filter('[data-newsletter-calendar]')->attr('data-token');
+        $token = $crawler->filter('[data-admin-calendar]')->attr('data-token');
         $url = '/admin/newsletter/calendar/'.$campaign->id.'/date';
         $data = ['_token' => $token, 'version' => $version, 'date' => '2030-03-31T09:30:00+02:00'];
         $this->client->request('POST', $url, [...$data, '_token' => 'invalid']);
@@ -563,7 +590,7 @@ final class CampaignIndexTest extends AbstractNewsletterTestCase
         $this->entityManager->flush();
         $crawler = $this->client->request('GET', '/admin/newsletter/calendar');
         $this->client->request('POST', '/admin/newsletter/calendar/'.$campaign->id.'/date', [
-            '_token' => $crawler->filter('[data-newsletter-calendar]')->attr('data-token'),
+            '_token' => $crawler->filter('[data-admin-calendar]')->attr('data-token'),
             'version' => $campaign->version,
             'date' => '2030-03-31T09:30:00+02:00',
         ]);
@@ -593,12 +620,12 @@ final class CampaignIndexTest extends AbstractNewsletterTestCase
 
         $this->entityManager->flush();
         $crawler = $this->client->request('GET', '/admin/newsletter/calendar');
-        $events = json_decode($crawler->filter('[data-newsletter-calendar]')->attr('data-events') ?? '', true, flags: \JSON_THROW_ON_ERROR);
+        $events = json_decode($crawler->filter('[data-admin-calendar]')->attr('data-events') ?? '', true, flags: \JSON_THROW_ON_ERROR);
         self::assertIsArray($events);
         self::assertIsArray($events[0]);
         self::assertFalse($events[0]['editable']);
         $this->client->request('POST', '/admin/newsletter/calendar/'.$campaign->id.'/date', [
-            '_token' => $crawler->filter('[data-newsletter-calendar]')->attr('data-token'),
+            '_token' => $crawler->filter('[data-admin-calendar]')->attr('data-token'),
             'version' => $campaign->version,
             'date' => '2030-03-31T09:30:00+02:00',
         ]);
