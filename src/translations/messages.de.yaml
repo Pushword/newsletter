@@ -203,6 +203,8 @@ newsletter:
         sent: Gesendet
       summary: Empfänger und Versand
     revisionConflict: "Diese Kampagne wurde seit dem Öffnen geändert. Öffnen Sie die aktuelle Version, bevor Sie Ihre Änderungen speichern."
+    segment:
+      withoutTag: 'Ohne %tag%'
     status:
       draft: "Entwürfe"
       scheduled: "Geplant"
@@ -297,6 +299,7 @@ newsletter:
       source: "Quelle"
       status: "Status"
       tags: "Tags"
+      tags.help: Suchen Sie nach einem Tag oder geben Sie einen neuen ein.
       unsubscribedAt: "Abgemeldet am"
     fieldset:
       consent: "Einwilligung"
@@ -312,8 +315,6 @@ newsletter:
       resubscribed: "Wieder angemeldet."
       subscribed: "Angemeldet."
       unsubscribed: "Abgemeldet."
-    identifier:
-      missing: "Ein Kontakt braucht eine E-Mail-Adresse oder eine Telefonnummer."
     label:
       plural: "Kontakte"
       singular: "Kontakt"

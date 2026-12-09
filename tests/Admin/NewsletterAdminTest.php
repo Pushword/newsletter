@@ -1049,14 +1049,47 @@ final class NewsletterAdminTest extends AbstractAdminTestClass
         $client = $this->loginUser();
         $audience = $this->seed();
         $this->campaign($audience, 'Audience on index');
+        $draft = $this->campaign($audience, 'Draft without audience');
+        $draft->audience = null;
+        $this->entityManager()->flush();
+
+        try {
+            $crawler = $client->request(Request::METHOD_GET, '/admin/newsletter/campaign');
+
+            self::assertResponseIsSuccessful();
+            $audienceLink = $crawler->filter('td.field-association a[href$="/admin/newsletter/audience/'.$audience->id.'"]');
+            self::assertCount(1, $audienceLink);
+            self::assertSame('Admin test (localhost.dev)', $audienceLink->text());
+            self::assertSame('—', $crawler->filter('tr[data-id="'.$draft->id.'"] td[data-column="audience"]')->text());
+        } finally {
+            $this->entityManager()->getConnection()->delete('newsletter_campaign', ['id' => $draft->id]);
+        }
+    }
+
+    public function testTheCampaignIndexShowsOnlyTagConditionsUnderItsAudience(): void
+    {
+        $client = $this->loginUser();
+        $audience = $this->seed();
+        $campaign = $this->campaign($audience, 'Tagged audience');
+        $campaign->segment = ['all' => [
+            ['field' => 'tag', 'op' => 'has', 'value' => 'Hiking & camping'],
+            ['any' => [
+                ['field' => 'tag', 'op' => 'hasNot', 'value' => '<partners>'],
+                ['field' => 'tag', 'op' => 'has', 'value' => 'VIP'],
+            ]],
+            ['field' => 'locale', 'op' => '=', 'value' => 'fr'],
+        ]];
+        $untagged = $this->campaign($audience, 'Locale only');
+        $untagged->segment = [['field' => 'locale', 'op' => '=', 'value' => 'fr']];
         $this->entityManager()->flush();
 
         $crawler = $client->request(Request::METHOD_GET, '/admin/newsletter/campaign');
 
-        self::assertSame(200, $client->getResponse()->getStatusCode());
-        $audienceLink = $crawler->filter('td.field-association a[href$="/admin/newsletter/audience/'.$audience->id.'"]');
-        self::assertCount(1, $audienceLink);
-        self::assertSame('Admin test (localhost.dev)', $audienceLink->text());
+        self::assertResponseIsSuccessful();
+        $audienceCell = $crawler->filter('tr[data-id="'.$campaign->id.'"] td[data-column="audience"]');
+        $tags = $audienceCell->filter('ul[aria-label="Tags"]');
+        self::assertSame(['Hiking & camping', 'Without <partners>', 'VIP'], $tags->filter('li')->each(static fn (Crawler $tag): string => $tag->text()));
+        self::assertCount(0, $crawler->filter('tr[data-id="'.$untagged->id.'"] td[data-column="audience"] ul'));
     }
 
     public function testTheCampaignIndexShowsTheActualOrScheduledSendDate(): void
@@ -1950,21 +1983,25 @@ final class NewsletterAdminTest extends AbstractAdminTestClass
         ]);
 
         $crawler = $client->request(Request::METHOD_GET, '/admin/newsletter/contact/'.$contact->id);
-        $panel = $crawler->filter('.form-fieldset')->reduce(
-            static fn (Crawler $node): bool => str_contains($node->text(), 'Consent history'),
-        );
+        $table = $crawler->filter('table[aria-labelledby="contact-events-title"]');
+        $columns = ['When', 'What', 'Source', 'Host', 'IP'];
 
-        self::assertSame(200, $client->getResponse()->getStatusCode());
-        self::assertCount(1, $panel);
-        self::assertCount(2, $panel->filter('tbody tr'));
+        self::assertResponseIsSuccessful();
+        self::assertSelectorTextSame('h2#contact-events-title', 'Consent history');
+        self::assertCount(2, $table->filter('tbody tr'));
         self::assertSame(
-            ['When', 'What', 'Source', 'Host', 'IP'],
-            $panel->filter('tbody tr')->first()->filter('td')->each(static fn (Crawler $cell): ?string => $cell->attr('data-label')),
+            $columns,
+            $table->filter('th[scope="col"]')->each(static fn (Crawler $cell): string => $cell->text()),
         );
-        self::assertStringContainsString('Opted in', $panel->text());
-        self::assertStringContainsString('Unsubscribed', $panel->text());
-        self::assertSame(2, substr_count($panel->text(), 'admin:'));
-        self::assertStringNotContainsString('127.0.0.1', $panel->text());
+        self::assertSame(
+            $columns,
+            $table->filter('tbody tr')->first()->filter('td')->each(static fn (Crawler $cell): ?string => $cell->attr('data-label')),
+        );
+        $history = $table->text();
+        self::assertStringContainsString('Opted in', $history);
+        self::assertStringContainsString('Unsubscribed', $history);
+        self::assertSame(2, substr_count($history, 'admin:'));
+        self::assertStringNotContainsString('127.0.0.1', $history);
     }
 
     /** The same address on a second list is a second subscription, not the first one moved. */
@@ -1994,14 +2031,30 @@ final class NewsletterAdminTest extends AbstractAdminTestClass
         // Editing one subscription must show the other, and link to it — the
         // audience select alone would list every audience whether joined or not.
         $crawler = $client->request(Request::METHOD_GET, '/admin/newsletter/contact/'.$onFirstList->id.'/edit');
-        $panel = $crawler->filter('.form-fieldset')->reduce(
-            static fn (Crawler $node): bool => str_contains($node->text(), 'Subscriptions'),
-        );
+        $table = $crawler->filter('table[aria-labelledby="contact-subscriptions-title"]');
 
-        self::assertSame(200, $client->getResponse()->getStatusCode());
-        self::assertCount(1, $panel);
-        self::assertStringContainsString($first->name, $panel->text());
-        self::assertCount(1, $panel->filter('a[href*="/admin/newsletter/contact/'.$onSecondList->id.'/edit"]'));
+        self::assertResponseIsSuccessful();
+        self::assertSelectorTextSame('h2#contact-subscriptions-title', 'Subscriptions');
+        self::assertStringContainsString($first->name, $table->filter('tr[aria-current="true"]')->text());
+        self::assertCount(1, $table->filter('a[href*="/admin/newsletter/contact/'.$onSecondList->id.'/edit"]'));
+    }
+
+    public function testTheContactEditMenuStillSavesAndContinuesEditing(): void
+    {
+        $client = $this->loginUser();
+        $contact = $this->phoneContact($this->seed());
+        $url = '/admin/newsletter/contact/'.$contact->id.'/edit';
+
+        $crawler = $client->request(Request::METHOD_GET, $url);
+        self::assertResponseIsSuccessful();
+        $button = $crawler->filter('.pw-newsletter-contact-actions')->selectButton('Save and continue editing');
+        self::assertCount(1, $button);
+        $form = $button->form();
+        $form['Contact[name]'] = 'Updated contact';
+        $client->submit($form);
+
+        self::assertResponseRedirects($url);
+        self::assertSame('Updated contact', $this->reloadContact($contact->id)->name);
     }
 
     /**
