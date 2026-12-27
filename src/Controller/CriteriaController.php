@@ -5,14 +5,13 @@ declare(strict_types=1);
 namespace Pushword\Newsletter\Controller;
 
 use DateTimeImmutable;
-use Pushword\Newsletter\Criteria\AbstractCriteria;
 use Pushword\Newsletter\Criteria\CriteriaVocabulary;
+use Pushword\Newsletter\Criteria\RuleReader;
 use Pushword\Newsletter\Entity\Audience;
 use Pushword\Newsletter\Entity\Automation;
 use Pushword\Newsletter\Entity\Contact;
 use Pushword\Newsletter\Repository\AudienceRepository;
 use Pushword\Newsletter\Repository\AutomationRepository;
-use Pushword\Newsletter\Segment\SegmentCriteria;
 use Pushword\Newsletter\Segment\SegmentException;
 use Pushword\Newsletter\Segment\SegmentResolver;
 use Pushword\Newsletter\Trigger\TriggerOccurrence;
@@ -24,6 +23,7 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 /**
  * What the admin's condition builder needs and a textarea does not: which fields
@@ -54,17 +54,19 @@ final class CriteriaController extends AbstractController
 
     public function __construct(
         private readonly CriteriaVocabulary $vocabulary,
+        private readonly RuleReader $rules,
         private readonly TriggerSourceRegistry $sources,
         private readonly SegmentResolver $segmentResolver,
         private readonly AutomationRepository $automationRepository,
         private readonly AudienceRepository $audienceRepository,
+        private readonly TranslatorInterface $translator,
     ) {
     }
 
     #[Route('/admin/newsletter/criteria/vocabulary', name: 'pushword_newsletter_criteria_vocabulary', methods: ['GET'])]
     public function vocabulary(Request $request): JsonResponse
     {
-        $criteria = $this->criteriaFor(
+        $criteria = $this->rules->languageOf(
             $request->query->getString('side'),
             $request->query->getString('source'),
         );
@@ -95,7 +97,7 @@ final class CriteriaController extends AbstractController
 
         $side = \is_string($payload['side'] ?? null) ? $payload['side'] : '';
         $source = \is_string($payload['source'] ?? null) ? $payload['source'] : '';
-        $criteria = $this->criteriaFor($side, $source);
+        $criteria = $this->rules->languageOf($side, $source);
 
         if (null === $criteria) {
             return $this->cannotRead($side, $source);
@@ -108,7 +110,7 @@ final class CriteriaController extends AbstractController
                 ? $this->countTrigger($source, $rule, $payload)
                 : $this->countContacts($rule, $payload));
         } catch (SegmentException $segmentException) {
-            return new JsonResponse(['error' => $segmentException->getMessage()]);
+            return new JsonResponse(['error' => $segmentException->trans($this->translator)]);
         }
     }
 
@@ -200,26 +202,14 @@ final class CriteriaController extends AbstractController
         ];
     }
 
-    /**
-     * Which vocabulary the rule is written in: the source's own for the trigger,
-     * the contact language for the two rules that select who receives.
-     *
-     * @return class-string<AbstractCriteria>|null null when nothing answers to the source's name
-     */
-    private function criteriaFor(string $side, string $source): ?string
-    {
-        return match ($side) {
-            self::SIDE_CONTACT => SegmentCriteria::class,
-            self::SIDE_TRIGGER => $this->sources->find($source)?->criteria(),
-            default => null,
-        };
-    }
-
     private function cannotRead(string $side, string $source): JsonResponse
     {
         return new JsonResponse(
             ['error' => self::SIDE_TRIGGER === $side
-                ? \sprintf('No trigger source is named "%s". Known sources: %s.', $source, implode(', ', $this->sources->names()))
+                ? $this->translator->trans('newsletter.automation.source.unknown', [
+                    '%source%' => $source,
+                    '%known%' => implode(', ', $this->sources->names()),
+                ], 'validators')
                 : \sprintf('Unknown criteria side "%s".', $side)],
             Response::HTTP_BAD_REQUEST,
         );

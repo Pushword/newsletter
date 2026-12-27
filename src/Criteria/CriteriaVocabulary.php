@@ -20,6 +20,9 @@ use Traversable;
  * neighbours) is merged with what the site has already written
  * ({@see CriteriaSuggestions}) — the operators are the grammar, the suggestions
  * are the content, and only the first of the two is enforced.
+ *
+ * A bundle names the fields and operators of its own language by translating
+ * `newsletter.criteria.fields.<field>` and `newsletter.criteria.operators.<operator>`.
  */
 final readonly class CriteriaVocabulary
 {
@@ -44,6 +47,7 @@ final readonly class CriteriaVocabulary
 
         foreach ($criteria::FIELD_OPERATORS as $field => $operators) {
             $fields[$field] = [
+                'label' => $this->fieldLabel($field),
                 'operators' => $this->operators($criteria, $operators),
                 'suggestions' => $suggestions[$field] ?? [],
             ];
@@ -53,6 +57,7 @@ final readonly class CriteriaVocabulary
         // editor asks for a key once it is picked.
         $fields[AbstractCriteria::PROP_PREFIX] = [
             'property' => true,
+            'label' => $this->fieldLabel(AbstractCriteria::PROP_PREFIX),
             'operators' => $this->operators($criteria, $criteria::PROP_OPERATORS),
             'suggestions' => $suggestions[AbstractCriteria::PROP_PREFIX] ?? [],
         ];
@@ -65,6 +70,16 @@ final readonly class CriteriaVocabulary
         ];
     }
 
+    public function fieldLabel(string $field): string
+    {
+        return CriteriaLabel::field($field)->trans($this->translator);
+    }
+
+    public function operatorLabel(string $operator): string
+    {
+        return CriteriaLabel::operator($operator)->trans($this->translator);
+    }
+
     /**
      * @param class-string<AbstractCriteria> $criteria
      * @param list<string>                   $operators
@@ -73,8 +88,9 @@ final readonly class CriteriaVocabulary
      */
     private function operators(string $criteria, array $operators): array
     {
-        return array_map(static fn (string $operator): array => [
+        return array_map(fn (string $operator): array => [
             'name' => $operator,
+            'label' => $this->operatorLabel($operator),
             'valueless' => \in_array($operator, AbstractCriteria::VALUELESS_OPERATORS, true),
             'duration' => \in_array($operator, $criteria::DURATION_OPERATORS, true),
         ], $operators);
