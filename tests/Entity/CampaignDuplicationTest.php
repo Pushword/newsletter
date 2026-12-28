@@ -26,6 +26,7 @@ final class CampaignDuplicationTest extends TestCase
         $original->translations = ['fr' => ['subject' => 'Les nouvelles', 'bodyMarkdown' => 'Bonjour']];
         $original->segment = ['and' => [['tag' => 'hiking']]];
         $original->emailLayout = 'twig:brand';
+        $original->replyTo = 'autumn@example.test';
         $original->transactional = true;
         $original->rateSeconds = 12;
         $original->slug = 'original-attribution';
@@ -37,19 +38,19 @@ final class CampaignDuplicationTest extends TestCase
 
         $copy = $original->duplicate();
 
-        foreach (['audience', 'subject', 'workingTitle', 'internalNotes', 'preheader', 'bodyMarkdown', 'translations', 'segment', 'emailLayout', 'transactional', 'rateSeconds'] as $field) {
-            self::assertSame($original->$field, $copy->$field, $field);
+        foreach (['audience', 'subject', 'workingTitle', 'internalNotes', 'preheader', 'bodyMarkdown', 'translations', 'segment', 'emailLayout', 'replyTo', 'transactional', 'rateSeconds'] as $field) {
+            self::assertSame($original->{$field}, $copy->{$field}, $field);
         }
 
         self::assertTrue($copy->isDraft());
         self::assertSame(EditorialStage::Draft, $copy->editorialStage);
         self::assertSame(1, $copy->version);
         foreach (['id', 'scheduledAt', 'sentAt', 'automation', 'triggerSubjectId', 'automationStepId'] as $field) {
-            self::assertNull($copy->$field, $field);
+            self::assertNull($copy->{$field}, $field);
         }
 
         foreach (['recipientCount', 'sentCount', 'failedCount', 'unsubCount', 'bounceCount', 'clickCount'] as $field) {
-            self::assertSame(0, $copy->$field, $field);
+            self::assertSame(0, $copy->{$field}, $field);
         }
 
         self::assertSame('autumn-news', $copy->slug);
@@ -68,6 +69,7 @@ final class CampaignDuplicationTest extends TestCase
         self::assertTrue($copy->isDraft());
         self::assertNull($copy->audience);
         self::assertNull($copy->emailLayout);
+        self::assertNull($copy->replyTo);
         self::assertNull($copy->rateSeconds);
         self::assertFalse($copy->transactional);
         self::assertSame('', $copy->bodyMarkdown);
